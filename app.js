@@ -115,15 +115,18 @@ function migratePlan4(s) { // A: suitcase carry -> allahy, B: przysiad bułgarsk
 }
 function seed() {
   return applyPlan({
-    v: 2, exercises: [], workouts: [], schedule: [null, null, null, null, null, null, null], overrides: {}, logs: [],
+    v: 2, profile: 'default', exercises: [], workouts: [], schedule: [null, null, null, null, null, null, null], overrides: {}, logs: [],
     shifts: {}, body: {}, deloadDate: null,
     settings: { inc: 2.5, rest: 120, height: 187 },
   }, true);
 }
 function fill(s) {
   s.v = 2;
-  if (!s.planV || s.planV < 3) applyPlan(s, true); // pełna wymiana planu (nowe ćwiczenia i ciężary od trenera)
-  else if (s.planV < 4) migratePlan4(s);
+  if (s.profile !== 'custom') { // migracje dotyczą tylko planu domyślnego, nie własnego planu
+    if (!s.planV || s.planV < 3) applyPlan(s, true); // pełna wymiana planu (nowe ćwiczenia i ciężary od trenera)
+    else if (s.planV < 4) migratePlan4(s);
+  }
+  s.profile ||= 'default';
   s.shifts ||= {}; s.body ||= {}; s.overrides ||= {};
   s.schedule ||= [null, null, null, null, null, null, null];
   s.settings = { inc: 2.5, rest: 120, height: 187, ...s.settings };
@@ -131,12 +134,17 @@ function fill(s) {
   for (const w of s.workouts) { delete w.needSleep; if (w.warn && /śnie/.test(w.warn)) w.warn = 'Interwały nie w dzień przed treningiem A.'; if (w.note) w.note = w.note.replace('po dobrej nocy', 'w dobrej formie'); }
   return s;
 }
+function emptyState() { // własny plan od zera (bez migracji planu domyślnego)
+  return { v: 2, planV: PLAN_V, profile: 'custom', exercises: [], workouts: [], schedule: [null, null, null, null, null, null, null], overrides: {}, logs: [], shifts: {}, body: {}, deloadDate: null, settings: { inc: 2.5, rest: 120, height: 187 } };
+}
+let needsChoice = false; // pierwsze uruchomienie: wybór pustego lub domyślnego planu
 let state = (() => {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.workouts) return fill(s); } catch (e) { /* ignore */ }
   try { // migracja ze starej wersji: zachowaj tylko jeśli były już wpisy
     const o = JSON.parse(localStorage.getItem(OLD_KEY));
     if (o && o.workouts && o.logs && o.logs.length) return applyPlan(fill(o));
   } catch (e) { /* ignore */ }
+  needsChoice = true;
   return seed();
 })();
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { alert('Nie można zapisać danych: ' + e.message); } };
@@ -323,7 +331,8 @@ const PLAN_WARM = {
   'Test 3 km': WARM_RUN,
 };
 const WARM_GEN = '5 min lekkiego ruchu (rower, wioślarz albo szybki marsz) – tętno lekko w górę, bez zadyszki';
-function warmup(w) { // ogólne punkty rozgrzewki dnia
+function warmup(w) { // ogólne punkty rozgrzewki dnia (własne z edycji treningu mają pierwszeństwo)
+  if (Array.isArray(w.warm) && w.warm.length) return w.warm;
   return PLAN_WARM[w.name] || (w.type === 'run' ? ['5 min szybkiego marszu', '5 min truchtu'] : [WARM_GEN]);
 }
 function rampFor(l, ei) { // serie wstępne ćwiczenia (stałe, z planu)
@@ -439,7 +448,7 @@ function viewDay() {
     body = `<div class="card"><h3>${an ? 'Dzień po zajętej nocy 😴' : 'Co dziś?'}</h3>
       <p class="muted">${an ? 'Wg raportu bez siłowni – odpoczynek, spacer albo najwyżej lekki bieg.' : 'Wybierz trening. Kolejka A→B→A→B przesuwa się tylko po zrobionych A/B.'}</p>
       ${!an && nx ? `<div class="btns">${btn(nx, true)}</div><p class="muted" style="margin:4px 0 8px">↑ następny w kolejce</p>` : ''}
-      <div class="chips">${others.map(x => btn(x, false)).join('')}<button data-act="plan" data-wid="rest">Odpoczynek</button></div></div>`;
+      ${state.workouts.length ? '' : '<p class="muted">Nie masz jeszcze żadnego treningu – dodaj go w zakładce <b>Plan</b>.</p>'}<div class="chips">${others.map(x => btn(x, false)).join('')}<button data-act="plan" data-wid="rest">Odpoczynek</button></div></div>`;
   } else if (l.type === 'run') body = viewRun(l, w);
   else body = viewStrength(l, w);
   const done = logDone(l), live = l?.status === 'live';
@@ -595,9 +604,9 @@ function viewPlan() {
   const sched = DAYS.map((d, i) => `<div class="li"><div class="grow">${d}</div><select data-act="sched" data-i="${i}" style="width:60%">${wopts(state.schedule[i])}</select></div>`).join('');
   const ws = state.workouts.map(w => `<div class="li" data-act="editW" data-id="${w.id}"><div class="grow"><b>${esc(w.name)}</b><small>${w.type === 'run' ? '🏃 bieg' : `${w.items.length} ćwiczeń`}${w.rot ? ` · kolejka ${w.rot}` : ''}</small></div><span class="chip">edytuj ›</span></div>`).join('');
   return `${hdr('Plan')}
-  <div class="card"><p style="margin:0">Treningi A i B idą w <b>kolejce</b> (A→B→A→B), niezależnie od dat – bo grafik bywa nieregularny. Daty ustawiasz w kalendarzu (dotknij dnia → „Co dziś?”).</p></div>
+  <div class="card"><p style="margin:0">Treningi z literą kolejki (np. A, B) idą w <b>kolejce</b> – po kolei, niezależnie od dat, bo grafik bywa nieregularny. Daty ustawiasz w kalendarzu (dotknij dnia → „Co dziś?”).</p></div>
   <h2>Treningi</h2><div class="card" style="padding:4px 14px">${ws}</div>
-  <div class="btns"><button class="pri" data-act="newW">+ Nowy trening</button><button data-act="applyPlan">Dołóż brakujące treningi planu</button></div>
+  <div class="btns"><button class="pri" data-act="newW">+ Nowy trening</button>${state.profile === 'custom' ? '' : '<button data-act="applyPlan">Dołóż brakujące treningi planu</button>'}</div>
   <h2>Stałe dni tygodnia (opcjonalnie)</h2><div class="card" style="padding:4px 14px">${sched}</div>
   <h2>Ustawienia</h2><div class="card">
     <div class="f"><label>Domyślny krok progresji (kg)</label><input inputmode="decimal" data-f="inc" value="${kg(state.settings.inc)}"></div>
@@ -620,7 +629,9 @@ function viewEditWorkout() {
   return `${hdr('Edycja treningu', true)}
   <div class="card"><div class="f"><label>Nazwa</label><input data-f="wname" value="${esc(w.name)}"></div>
   <div class="f"><label>Rodzaj</label><select data-act="wtype"><option value="strength" ${w.type === 'strength' ? 'selected' : ''}>Siłowy</option><option value="run" ${w.type === 'run' ? 'selected' : ''}>Bieganie</option></select></div>
-  <div class="f" style="margin:0"><label>Opis / notatka planu</label><input data-f="wnote" value="${esc(w.note || '')}"></div></div>
+  <div class="f"><label>Opis / notatka planu</label><input data-f="wnote" value="${esc(w.note || '')}"></div>
+  <div class="f"><label>Kolejka – litera (np. A, B; puste = poza kolejką)</label><input data-f="wrot" maxlength="2" value="${esc(w.rot || '')}"></div>
+  <div class="f" style="margin:0"><label>Rozgrzewka (jeden punkt w linii)</label><textarea data-f="wwarm" rows="6">${esc(warmup(w).join('\n'))}</textarea></div></div>
   ${w.type === 'strength' ? `<h2>Ćwiczenia</h2><div class="card"><div class="ed hd"><span style="text-align:left">ćwiczenie</span><span>serie</span><span>od</span><span>do</span></div>${items || '<p class="muted">Brak ćwiczeń.</p>'}
   <div class="f" style="margin-top:12px"><label>Dodaj ćwiczenie (wybierz lub wpisz nowe)</label><input id="newEx" list="exlist" placeholder="nazwa ćwiczenia"><datalist id="exlist">${state.exercises.map(e => `<option value="${esc(e.name)}">`).join('')}</datalist></div>
   <div class="btns"><button class="pri" data-act="wAdd">+ Dodaj</button></div></div>` : ''}
@@ -628,7 +639,17 @@ function viewEditWorkout() {
 }
 
 const views = { cal: viewCal, today: viewDay, day: viewDay, ex: () => (ui.exForm ? viewExForm() : ui.exId ? viewEx() : viewExList()), body: viewBody, plan: viewPlan };
+function viewChoice() {
+  return `<div class="hdr"><h1>Witaj w Siłce 👋</h1></div>
+  <div class="card"><p style="margin-top:0">Od czego chcesz zacząć?</p>
+    <button class="pri big" data-act="startEmpty">Pusty plan – ułożę własny</button>
+    <p class="muted">Sam dodasz ćwiczenia i treningi (zakładki Ćwiczenia i Plan).</p>
+    <button class="big" data-act="startDefault">Plan domyślny (A / B)</button>
+    <p class="muted" style="margin-bottom:0">Gotowy zestaw dwóch treningów w kolejce – możesz go potem dowolnie zmieniać.</p></div>`;
+}
 function render() {
+  $('#nav').style.display = needsChoice ? 'none' : '';
+  if (needsChoice) { $('#app').innerHTML = viewChoice(); return; }
   const tab = ui.tab === 'day' ? 'cal' : ui.tab;
   $('#app').innerHTML = views[ui.tab]();
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
@@ -815,9 +836,12 @@ const A = {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
   import: () => $('#file').click(),
+  startDefault: () => { needsChoice = false; state.profile = 'default'; save(); go({ tab: 'cal', exId: null, exForm: null, wid: null }, false); },
+  startEmpty: () => { state = emptyState(); needsChoice = false; save(); go({ tab: 'plan', exId: null, exForm: null, wid: null }, false); },
   reset: () => {
     if (confirm('Na pewno usunąć WSZYSTKIE dane? Tego nie da się cofnąć.') && confirm('Ostatnie pytanie – usunąć wszystko?')) {
-      state = seed(); save(); for (const k in drafts) delete drafts[k]; go({ tab: 'cal', exId: null, wid: null });
+      try { localStorage.removeItem(KEY); localStorage.removeItem(OLD_KEY); } catch (e) { /* ignore */ }
+      state = seed(); needsChoice = true; for (const k in drafts) delete drafts[k]; ui.tab = 'cal'; ui.exId = null; ui.exForm = null; ui.wid = null; render();
     }
   },
 };
@@ -862,6 +886,8 @@ document.addEventListener('input', e => {
   else if (f === 'height') { state.settings.height = num(el.value) || 187; save(); }
   else if (f === 'wname') { wById(ui.wid).name = el.value; save(); }
   else if (f === 'wnote') { wById(ui.wid).note = el.value; save(); }
+  else if (f === 'wrot') { const v = el.value.trim().toUpperCase().slice(0, 2), w = wById(ui.wid); if (v) w.rot = v; else delete w.rot; save(); }
+  else if (f === 'wwarm') { const lines = el.value.split('\n').map(x => x.trim()).filter(Boolean); wById(ui.wid).warm = lines.length ? lines : undefined; save(); }
   else if (f === 'wi') { wById(ui.wid).items[+el.dataset.i][el.dataset.k] = Math.max(1, Math.round(num(el.value)) || 1); save(); }
   else if (f === 'bw' || f === 'bwaist' || f === 'bhr') {
     const k = { bw: 'w', bwaist: 'waist', bhr: 'hr' }[f], b = state.body[ui.bdate] ||= {};

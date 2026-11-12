@@ -138,3 +138,7 @@ input[type=checkbox]{width:24px;min-height:24px;height:24px;padding:0;accent-col
 .ed3p label{font-size:12px;color:var(--mut);display:grid;gap:4px}
 .ed3p input{text-align:center}
 .ed3p.rng{grid-template-columns:1.6fr 1fr 1fr;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+
+/* v6 */
+textarea{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px;width:100%;font:inherit;font-size:16px;color:inherit;resize:vertical}
+textarea:focus{outline:2px solid var(--acc);border-color:transparent}
