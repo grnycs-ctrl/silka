@@ -35,38 +35,63 @@ const parseTime = s => { // "25:30", "1:05:00" lub samo "25" (minuty) -> sekundy
 
 /* ---------- plan treningowy ---------- */
 // [klucz, nazwa, wzorzec, ciężar startowy, krok progresji, opcje]
-const PLAN_V = 4; // zmiana numeru nadpisuje ćwiczenia i treningi planu u użytkownika ze starszą wersją
+// ---- zakresy powtórzeń per seria i opis ćwiczenia w planie ----
+const dash = (a, b) => (a === b ? `${a}` : `${a}–${b}`);
+const rangeOf = (it, i) => { const r = it.ranges?.[i] || it.ranges?.[(it.ranges?.length || 1) - 1]; return r ? { min: r[0], max: r[1] } : { min: it.repMin, max: it.repMax }; };
+function fmtRanges(it) { // [[6,8],[6,8],[10,12]] -> "2×6–8 + 1×10–12"
+  const out = [];
+  for (const r of it.ranges) { const l = out[out.length - 1]; if (l && l[0][0] === r[0] && l[0][1] === r[1]) l[1]++; else out.push([r, 1]); }
+  return out.map(([r, n]) => `${n}×${dash(r[0], r[1])}`).join(' + ');
+}
+const fmtSets = it => (it.ranges?.length ? fmtRanges(it) : `${it.sets}×${dash(it.repMin, it.repMax)}`);
+const itemMeta = it => fmtSets(it) + (it.rir === '0' ? ' · do upadku' : it.rir ? ` · RIR ${it.rir}` : '') + (it.restTxt ? ` · przerwa ${it.restTxt}` : '');
+function parseRanges(str) { // "2x6-8 + 1x10-12" -> [[6,8],[6,8],[10,12]] (null, gdy puste lub niepoprawne)
+  const out = [];
+  for (const part of String(str || '').split('+')) {
+    const m = part.trim().match(/^(\d+)\s*[x×]\s*(\d+)\s*[-–]\s*(\d+)$/i);
+    if (!m) return null;
+    for (let i = 0; i < +m[1]; i++) out.push([+m[2], +m[3]]);
+  }
+  return out.length ? out : null;
+}
+
+const PLAN_V = 5; // zmiana numeru: A/B -> FBW 1/FBW 2 (migracja tylko treningów A i B)
 // [klucz, nazwa, wzorzec, ciężar startowy, krok progresji, opcje: bw, unit, ramp (serie wstępne; {w} = ciężar roboczy), alias (stare nazwy)]
 const PLAN_EX = [
   ['squat', 'Przysiad ze sztangą na plecach', 'legs', 60, 5, { ramp: '20 kg × 8 → 30 kg × 5 → 40 kg × 3 → 50 kg × 2 → robocze {w}' }],
   ['bench', 'Wyciskanie leżąc', 'push', 80, 2.5, { alias: ['Wyciskanie sztangi leżąc (chwyt ≤1,5× szer. barków)'], ramp: '20 kg × 10 → 40 kg × 6 → 55 kg × 4 → 65 kg × 2 → robocze {w}' }],
-  ['benchb', 'Wyciskanie leżąc – seria lżejsza (na końcu)', 'push', 72.5, 2.5, { alias: ['Wyciskanie leżąc – seria po ciężkich'] }],
   ['pu', 'Podciąganie nachwytem', 'pull', 0, 2.5, { bw: 1, ramp: 'Zwis 10 s + 3 powtórzenia → robocze: masa ciała' }],
-  ['rdl', 'RDL ze sztangą', 'legs', 65, 5, { alias: ['RDL (gdy brak trap bara)'], ramp: '40 kg × 5 → 50 kg × 3 → robocze {w}' }],
-  ['curl', 'Uginanie nóg leżąc', 'legs', 55, 2.5],
-  ['lr', 'Wznosy bokiem na wyciągu', 'arm', 10, 2.5],
-  ['tri', 'Wyprost tricepsa nad głową na wyciągu', 'arm', 30, 2.5, { alias: ['Triceps na wyciągu'] }],
-  ['bic', 'Uginanie hantli na ławce skośnej (kg na rękę)', 'arm', 12.5, 2.5, { alias: ['Uginanie hantli (biceps)'] }],
-  ['fp', 'Face pull', 'pull', 25, 2.5, { alias: ['Face pull + rotacja zewnętrzna na wyciągu'] }],
   ['carry', 'Suitcase carry (metry)', 'carry', 25, 2.5, { unit: 'm' }],
-  ['trap', 'Martwy ciąg trap bar', 'legs', 100, 5, { ramp: 'Sam gryf × 8 → 50 kg × 5 → 70 kg × 3 → 80 kg × 1 → robocze {w}' }],
-  ['ohp', 'Wyciskanie hantli nad głowę siedząc (kg na hantlę)', 'push', 22.5, 2.5, { ramp: '10 kg × 8 → 14 kg × 4 → robocze {w}' }],
-  ['row', 'Wiosłowanie z podparciem klatki', 'pull', 40, 2.5, { ramp: 'Lekko × 8 → robocze {w}' }],
-  ['bulg', 'Przysiad bułgarski z hantlami (kg na rękę, na nogę)', 'legs', 15, 2.5, { alias: ['Split squat / wykroki chodzone (hantle, na nogę)'], ramp: 'Masa ciała × 6 na nogę → robocze {w}' }],
-  ['inc', 'Wyciskanie hantli na skosie 30° (chwyt neutralny)', 'push', 22.5, 2.5, { alias: ['Wyciskanie hantli na skosie dodatnim 30° (chwyt neutralny)'] }],
-  ['lpd', 'Ściąganie drążka chwytem neutralnym', 'pull', 50, 2.5],
   ['allah', 'Allahy', 'core', 40, 2.5],
-  ['lp', 'Wypychanie nóg na suwnicy', 'legs', 0, 5],
-  ['legext', 'Wyprost nóg na maszynie (opcjonalnie)', 'legs', 0, 2.5],
+  ['pulldown', 'Ściąganie drążka nachwytem', 'pull', 0, 2.5],
+  ['smith', 'Smith skos 30°', 'push', 0, 2.5],
+  ['closeSmith', 'Wyciskanie wąsko (Smith)', 'push', 0, 2.5],
+  ['hammer', 'Uginanie hantli młotkowo', 'arm', 0, 2.5],
+  ['sldl', 'SLDL', 'legs', 0, 5],
+  ['legext', 'Leg extension', 'legs', 0, 5, { alias: ['Wyprost nóg na maszynie (opcjonalnie)'] }],
+  ['rear', 'Odwrotne rozpiętki hantlami', 'pull', 0, 2.5],
+  ['latraise', 'Wznosy w bok hantlami siedząc', 'arm', 0, 2.5],
+  ['chest', 'Chest press leżąc poziomo', 'push', 0, 2.5],
+  ['tbar', 'T-bar row szeroko nachwytem', 'pull', 0, 2.5],
+  ['hsq', 'HSQ', 'legs', 0, 5],
+  ['ohph', 'OHP hammer', 'push', 0, 2.5],
+  ['hamcurl', 'Uginanie dwójek na maszynie', 'legs', 0, 2.5],
+  ['dbcurl', 'Uginanie hantli siedząc na ławce', 'arm', 0, 2.5],
+  ['french', 'Wyciskanie francuskie hantli', 'arm', 0, 2.5],
+  ['calf', 'Spięcia łydek stojąc', 'legs', 0, 2.5],
 ];
-// pozycje: [klucz, serie, od, do, RIR, przerwa s (0 = bez timera), grupa superserii, ciężar od trenera (jednorazowo)]
+// pozycje FBW: fbw(klucz, serie, od, do, przerwa s (dolna granica), przerwa opis, serie wstępne 0–3, [zakresy per seria]); każda seria główna do upadku (RIR 0)
+const fbw = (k, sets, min, max, rest, restTxt, wu, ranges) => ({ k, sets, min, max, rir: '0', rest, restTxt, wu, ranges });
+// pozycje wariantów: [klucz, serie, od, do, RIR, przerwa s (0 = bez timera), grupa superserii, ciężar od trenera (jednorazowo)]
 const PLAN_W = [
-  { name: 'Trening A', rot: 'A', note: 'Przysiad · wyciskanie · podciąganie · RDL. Ok. 75–85 min. Pary 5, 6 robisz naprzemiennie (superseria). Opcjonalnie na końcu: wyprost nóg na maszynie 2×10–15, RIR 0–1.',
-    items: [['squat', 4, 5, 6, '2', 180, '', 60], ['bench', 3, 4, 6, '2', 150, '', 80], ['benchb', 1, 8, 10, '2', 0, '', 72.5], ['pu', 3, 6, 8, '2', 120, '', 0], ['rdl', 3, 6, 8, '2–3', 120, '', 65],
-      ['curl', 3, 8, 12, '1', 60, '5', 55], ['lr', 3, 10, 15, '0–1', 60, '5', 10], ['tri', 2, 10, 15, '0–1', 60, '6', 30], ['bic', 2, 10, 15, '0–1', 60, '6', 12.5], ['fp', 2, 15, 20, '1–2', 60, '', 25], ['allah', 3, 10, 12, '0–1', 60, '', 40]] },
-  { name: 'Trening B', rot: 'B', note: 'Martwy ciąg · wyciskanie nad głowę · plecy · nogi. Para 7 (uginanie nóg + wznosy) naprzemiennie: dwie pary, dwie ostatnie serie wznosów osobno.',
-    items: [['trap', 3, 4, 5, '2', 180, '', 100], ['ohp', 3, 6, 8, '1–2', 120, '', 22.5], ['row', 4, 10, 12, '1', 120, '', 40], ['lp', 3, 8, 12, '1–2', 120, ''], ['inc', 4, 10, 12, '1', 120, '', 22.5], ['lpd', 3, 10, 12, '1', 120, '', 50],
-      ['curl', 2, 10, 12, '0–1', 60, '7', 60], ['lr', 4, 12, 15, '0–1', 60, '7', 10], ['allah', 3, 10, 12, '0–1', 60, '', 40]] },
+  { name: 'Trening A', rot: 'A', note: 'FBW 1. Każda seria główna do upadku mięśniowego (nie dasz rady zrobić kolejnego powtórzenia). Przed ćwiczeniem tylko jego serie wstępne (% ciężaru serii głównej).',
+    items: [fbw('pulldown', 4, 10, 12, 180, '3–4 min', 2), fbw('smith', 3, 6, 8, 240, '4–5 min', 3, [[6, 8], [6, 8], [10, 12]]), fbw('closeSmith', 2, 6, 8, 180, '3 min', 1, [[6, 8], [10, 12]]),
+      fbw('hammer', 3, 10, 12, 120, '2 min', 1), fbw('sldl', 2, 6, 8, 240, '4 min', 3, [[6, 8], [10, 12]]), fbw('legext', 3, 10, 12, 120, '2–3 min', 2),
+      fbw('allah', 2, 12, 15, 60, '1 min', 0), fbw('rear', 2, 12, 15, 120, '2 min', 1), fbw('latraise', 2, 10, 12, 120, '2–3 min', 1)] },
+  { name: 'Trening B', rot: 'B', note: 'FBW 2. Każda seria główna do upadku mięśniowego (nie dasz rady zrobić kolejnego powtórzenia). Przed ćwiczeniem tylko jego serie wstępne (% ciężaru serii głównej).',
+    items: [fbw('chest', 3, 8, 10, 180, '3–5 min', 3, [[8, 10], [8, 10], [12, 15]]), fbw('tbar', 2, 8, 10, 180, '3–4 min', 2), fbw('hsq', 2, 6, 8, 240, '4–5 min', 3, [[6, 8], [10, 12]]),
+      fbw('ohph', 2, 8, 10, 180, '3–4 min', 2), fbw('hamcurl', 3, 10, 12, 180, '3–4 min', 2), fbw('dbcurl', 3, 10, 12, 120, '2–3 min', 1),
+      fbw('french', 2, 12, 15, 120, '2–3 min', 0), fbw('allah', 2, 12, 15, 60, '1 min', 0), fbw('calf', 2, 12, 15, 60, '1 min', 0)] },
   { name: 'Wersja łączona (tydzień z 1 oknem)', note: '1 bój nóg, 1 pchanie, 1 ciągnięcie, RIR 1–2, plus noszenie. Nie przesuwa kolejki A/B.',
     items: [['squat', 3, 5, 6, '1–2', 180], ['bench', 3, 4, 6, '1–2', 150], ['pu', 3, 6, 8, '1–2', 120], ['carry', 2, 30, 40, '', 60]] },
   { name: 'Minimum (30–40 min)', note: 'Tydzień kryzysowy: 2 serie robocze każdego boju głównego + noszenie. Nie przesuwa kolejki A/B.',
@@ -75,27 +100,33 @@ const PLAN_W = [
   { name: 'Interwały', type: 'run', note: '4 × 3 min w tempie ok. 4:05–4:15/km, przerwy 2–3 min truchtu. Po 3–4 tyg. 4 × 4 min.', warn: 'Interwały nie w dzień przed treningiem A.' },
   { name: 'Test 3 km', type: 'run', test: true, note: 'Co 4–6 tyg., w dobrej formie. Cel: ≤3:54/km (≈11:42).' },
 ];
-function applyPlan(s, force) { // force: nadpisz ćwiczenia i treningi planu (przy zmianie wersji planu)
+function applyPlan(s, force, only) { // force: nadpisz ćwiczenia i treningi planu; only: tylko wskazane treningi (bez nadpisywania ćwiczeń i „ciężarów od trenera”)
   const ids = {}, defs = Object.fromEntries(PLAN_EX.map(d => [d[0], d]));
   const ensure = k => {
     if (ids[k]) return ids[k];
     const [, name, pat, start, inc, o = {}] = defs[k];
-    let ex = s.exercises.find(e => e.name === name) || (o.alias && s.exercises.find(e => o.alias.includes(e.name)));
+    let ex = s.exercises.find(e => e.name === name);
+    const viaAlias = !ex && o.alias && s.exercises.find(e => o.alias.includes(e.name));
+    if (viaAlias) { ex = viaAlias; ex.name = name; } // stara nazwa -> nowa, historia zostaje
     const fresh = !ex;
     if (fresh) { ex = { id: uid(), name }; s.exercises.push(ex); }
-    if (fresh || force) { const { alias, ...rest } = o; ex.name = name; delete ex.ramp; Object.assign(ex, { pat, start, inc, ...rest }); }
+    if (fresh || (force && !only)) { const { alias, ...rest } = o; ex.name = name; delete ex.ramp; Object.assign(ex, { pat, start, inc, ...rest }); }
     return (ids[k] = ex.id);
   };
-  if (force) PLAN_EX.forEach(d => ensure(d[0]));
+  const mkItem = d => (Array.isArray(d)
+    ? (([k, sets, repMin, repMax, rir, rest, pair, tw]) => ({ exId: ensure(k), sets, repMin, repMax, rir, rest, pair: pair || undefined, tw }))(d)
+    : { exId: ensure(d.k), sets: d.sets, repMin: d.min, repMax: d.max, rir: d.rir, rest: d.rest, restTxt: d.restTxt, wu: d.wu, ranges: d.ranges });
+  if (force && !only) PLAN_EX.forEach(d => ensure(d[0]));
   for (const p of PLAN_W) {
+    if (only && !only.includes(p.name)) continue;
     const cur = s.workouts.find(w => w.name === p.name);
     if (cur && !force) continue;
-    const items = (p.items || []).map(([k, sets, repMin, repMax, rir, rest, pair, tw]) => ({ exId: ensure(k), sets, repMin, repMax, rir, rest, pair: pair || undefined, tw }));
+    const items = (p.items || []).map(mkItem);
     if (cur) Object.assign(cur, { note: p.note, warn: p.warn, rot: p.rot, items });
     else s.workouts.push({ id: uid(), name: p.name, type: p.type || 'strength', rot: p.rot, note: p.note, warn: p.warn, test: p.test, items });
   }
   s.planV = PLAN_V;
-  if (force) s.planAt = today(); // od tej daty ciężary „od trenera” obowiązują jednorazowo
+  if (force && !only) s.planAt = today(); // od tej daty ciężary „od trenera” obowiązują jednorazowo
   return s;
 }
 function migratePlan4(s) { // A: suitcase carry -> allahy, B: przysiad bułgarski -> wypychanie nóg; reszta planu i ciężary bez zmian
@@ -123,8 +154,14 @@ function seed() {
 function fill(s) {
   s.v = 2;
   if (s.profile !== 'custom') { // migracje dotyczą tylko planu domyślnego, nie własnego planu
-    if (!s.planV || s.planV < 3) applyPlan(s, true); // pełna wymiana planu (nowe ćwiczenia i ciężary od trenera)
-    else if (s.planV < 4) migratePlan4(s);
+    if (!s.planV || s.planV < 3) applyPlan(s, true); // pełna wymiana planu
+    else {
+      if (s.planV < 4) migratePlan4(s);
+      if (s.planV < 5) { // A/B -> FBW 1/FBW 2: tylko te dwa treningi, reszta planu, historia i ciężary bez zmian
+        applyPlan(s, true, ['Trening A', 'Trening B']);
+        for (const w of s.workouts) if (w.name === 'Trening A' || w.name === 'Trening B') delete w.warm; // nowa rozgrzewka
+      }
+    }
   }
   s.profile ||= 'default';
   s.shifts ||= {}; s.body ||= {}; s.overrides ||= {};
@@ -219,7 +256,7 @@ const rirNeed = rir => (rir === '' ? 0 : (String(rir ?? '').match(/\d+/) ? +Stri
 function progression(it, last) {
   if (!last) return null;
   const need = rirNeed(it.rir);
-  const top = last.sets.length >= it.sets && last.sets.every(s => s.r >= it.repMax);
+  const top = last.sets.length >= it.sets && last.sets.every((s, i) => s.r >= rangeOf(it, i).max);
   const hard = last.sets.some(s => s.x != null && s.x < need);
   return { up: top && !hard, blocked: top && hard, need };
 }
@@ -227,11 +264,11 @@ function progression(it, last) {
 const usesTrainer = (it, date) => it.tw != null && !!state.planAt && !sessionsFor(it.exId).some(x => x.date >= state.planAt && x.date < date);
 function suggestSet(it, i, date) {
   const ex = exById(it.exId), last = lastSession(it.exId, date);
-  if (usesTrainer(it, date)) return { w: it.tw, r: it.repMin, x: null, d: false };
-  if (!last) return { w: ex?.start || 0, r: it.repMin, x: null, d: false };
+  if (usesTrainer(it, date)) return { w: it.tw, r: rangeOf(it, i).min, x: null, d: false };
+  if (!last) return { w: ex?.start || 0, r: rangeOf(it, i).min, x: null, d: false };
   const b = last.sets[Math.min(i, last.sets.length - 1)], step = ex?.unit === 'm' ? 5 : 1;
-  if (progression(it, last).up) return { w: b.w + exInc(it.exId), r: it.repMin, x: null, d: false };
-  return { w: b.w, r: Math.min(b.r + step, it.repMax), x: null, d: false };
+  if (progression(it, last).up) return { w: b.w + exInc(it.exId), r: rangeOf(it, i).min, x: null, d: false };
+  return { w: b.w, r: Math.min(b.r + step, rangeOf(it, i).max), x: null, d: false };
 }
 function buildLog(date, w) {
   if (!w) return null;
@@ -321,9 +358,11 @@ function viewCal() {
 const WARM_RUN = ['Biodra: krążenia 10×/stronę, wykroki z rotacją 6×/stronę', '10 min truchtu w tempie rozmownym', 'Skipy i wymachy nóg 2×20 m', '3–4 przebieżki po 20 s (ok. 90% tempa), powrót marszem'];
 const WARM_A = ['Rower lub wioślarz 4–5 min w lekkim tempie, do lekkiego rozgrzania', "World's greatest stretch: 5 powtórzeń na stronę", 'Mostek biodrowy: 10 powtórzeń, 2 s przytrzymania na górze', 'Przysiad z masą ciała z 2 s pauzą na dole: 8 powtórzeń', 'Rozrywanie gumy przed klatką (band pull-apart): 15 powtórzeń', 'Rotacja zewnętrzna barku z gumą lub na wyciągu: 12 powtórzeń na stronę', 'Face pull z lekkim ciężarem: 1 × 15', 'Przez pierwsze 3–4 tygodnie: goblet squat 2 × 5 z hantlem 16–20 kg'];
 const WARM_B = ['Rower lub wioślarz 4–5 min w lekkim tempie', 'Cat-camel (koci grzbiet): 8 powtórzeń', 'Bird-dog z 2 s pauzą: 6 powtórzeń na stronę', 'Mostek biodrowy: 10 powtórzeń, 2 s przytrzymania na górze', 'Hip hinge z kijem lub bez ciężaru (dzień dobry): 10 powtórzeń, wolno', 'Rotacja klatki piersiowej na czworakach: 6 powtórzeń na stronę', 'Rozrywanie gumy przed klatką: 15 powtórzeń i rotacja zewnętrzna barku 12 na stronę', 'Szyja: izometria w 4 kierunkach (przód, tył, boki), 2 × 20–30 s na kierunek, siła na ok. 5–6 z 10'];
+const WARM_FBW1 = ['Rower lub wioślarz 5 min w lekkim tempie – tętno lekko w górę, bez zadyszki', 'Barki i łopatki (pod ściąganie i wyciskania): krążenia ramion 10×, rotacje zewnętrzne z gumą 2 × 12, 10× podciągnięcie samych łopatek w zwisie', 'Tył uda i biodra (pod SLDL): mostek biodrowy 2 × 10 z 2 s przytrzymania, good morning z kijem lub bez ciężaru 10 powtórzeń, wolno', 'Łokcie i nadgarstki (pod uginania i wąskie wyciskanie): krążenia nadgarstków 10×, lekkie rozciąganie przedramion 2 × 20 s', 'Przysiad z masą ciała z 2 s pauzą na dole: 8 powtórzeń (kolana pod leg extension)'];
+const WARM_FBW2 = ['Rower lub wioślarz 5 min w lekkim tempie – tętno lekko w górę, bez zadyszki', 'Klatka i łopatki (pod chest press i T-bar): rozrywanie gumy przed klatką 15×, rotacja klatki piersiowej na czworakach 6 × na stronę, cat-camel 8×', 'Barki (pod OHP hammer): rotacja zewnętrzna barku z gumą lub na wyciągu 12 × na stronę, krążenia ramion 10×', "Nogi i biodra (pod HSQ): World's greatest stretch 5 × na stronę, przysiad z masą ciała z 2 s pauzą na dole 8×, mostek biodrowy 10×", 'Łydki i łokcie: 10× wspięcie na palce bez obciążenia, krążenia nadgarstków 10×'];
 const PLAN_WARM = {
-  'Trening A': WARM_A,
-  'Trening B': WARM_B,
+  'Trening A': WARM_FBW1,
+  'Trening B': WARM_FBW2,
   'Wersja łączona (tydzień z 1 oknem)': WARM_A,
   'Minimum (30–40 min)': [WARM_A[0], WARM_A[2], WARM_A[3], WARM_A[5]],
   'Bieg spokojny': ['5 min szybkiego marszu', 'Biodra: krążenia 10×/stronę, wykroki z rotacją 6×/stronę', 'Pierwsze 5 min biegu wolniej niż docelowo'],
@@ -335,8 +374,17 @@ function warmup(w) { // ogólne punkty rozgrzewki dnia (własne z edycji trening
   if (Array.isArray(w.warm) && w.warm.length) return w.warm;
   return PLAN_WARM[w.name] || (w.type === 'run' ? ['5 min szybkiego marszu', '5 min truchtu'] : [WARM_GEN]);
 }
-function rampFor(l, ei) { // serie wstępne ćwiczenia (stałe, z planu)
-  const e = l.entries[ei], t = exById(e.exId)?.ramp;
+const WU_SCHEME = { 3: [[.3, '10–12'], [.5, '8–10'], [.75, '3–4']], 2: [[.5, '10–12'], [.75, '3–4']], 1: [[.5, '10–12']] }; // % ciężaru serii głównej × powtórzenia
+const r05 = x => Math.round(x * 2) / 2;
+function rampFor(l, ei) { // serie wstępne ćwiczenia: z procentów (pozycje z liczbą serii wstępnych) albo stały tekst z ćwiczenia
+  const e = l.entries[ei], it = wById(l.wid)?.items.find(i => i.exId === e.exId);
+  if (it && it.wu != null) {
+    const sch = WU_SCHEME[it.wu];
+    if (!sch) return null;
+    const w = e.sets[0]?.w || 0;
+    return sch.map(([f, r]) => (w ? `${Math.round(f * 100)}% = ${kg(r05(w * f))} kg × ${r}` : `${Math.round(f * 100)}% ciężaru serii głównej × ${r}`)).join(' → ') + (w ? ` → seria główna ${kg(w)} kg do upadku` : ' → seria główna do upadku');
+  }
+  const t = exById(e.exId)?.ramp;
   if (!t) return null;
   const w = e.sets[0]?.w || 0;
   return t.replace('{w}', w ? `${kg(w)} kg` : '(ciężar roboczy)');
@@ -349,10 +397,10 @@ function exCard(l, w, ei, live) {
   const last = lastSession(e.exId, date), pr = progression(it, last), u = unitOf(e.exId);
   let hint, hc = '';
   if (usesTrainer(it, date)) hint = `Ciężar od trenera: ${it.tw ? kg(it.tw) + ' kg' : 'masa ciała'} (jednorazowo). Dopasuj do siebie – dalej progresja liczy się z Twoich wyników.`;
-  else if (!last) hint = ex?.start ? `Pierwszy raz – punkt startowy z planu: ${kg(ex.start)} kg. Dopasuj do siebie (RIR ${it.rir || '2–3'}).` : `Pierwszy raz – dobierz ciężar tak, by zostało RIR ${it.rir || '2–3'}.`;
+  else if (!last) hint = ex?.start ? `Pierwszy raz – punkt startowy z planu: ${kg(ex.start)} kg. Dopasuj do siebie (${it.rir === '0' ? 'seria do upadku' : 'RIR ' + (it.rir || '2–3')}).` : `Pierwszy raz – dobierz ciężar tak, ${it.rir === '0' ? 'by seria kończyła się upadkiem mięśniowym w zakresie powtórzeń' : 'by zostało RIR ' + (it.rir || '2–3')}.`;
   else if (pr.up) { hint = `↑ Wszystkie serie na górze zakresu przy RIR ≥${pr.need} – dziś +${kg(exInc(e.exId))} kg`; hc = 'up'; }
   else if (pr.blocked) hint = `Górny zakres był, ale RIR <${pr.need} – zostań przy tym ciężarze${it.rir ? `, wróć do RIR ${it.rir}` : ''}.`;
-  else hint = `Cel: ${it.repMax} ${u} we wszystkich seriach${pr.need > 0 ? ` przy RIR ≥${pr.need}` : ''}, potem podnieś ciężar`;
+  else hint = `Cel: górna granica zakresu w każdej serii${it.rir === '0' ? ' (serie do upadku)' : pr.need > 0 ? ` przy RIR ≥${pr.need}` : ''}, potem podnieś ciężar`;
   if (stagnant(e.exId, date)) hint += ' · ⚠️ 3 sesje bez progresu: zmień zakres/wariant albo zrób deload.';
   const prev = last ? `Ostatnio (${shortDate(last.date)}): ${last.sets.map(s => `${kg(s.w)}×${s.r}${s.x != null ? ` @${s.x}` : ''}`).join(', ')}` : '';
   const rows = e.sets.map((s, si) => `<div class="set ${s.d ? 'done' : ''}"><span>${si + 1}</span>
@@ -360,7 +408,7 @@ function exCard(l, w, ei, live) {
     <input inputmode="numeric" data-f="r" data-e="${ei}" data-s="${si}" value="${s.r || ''}" placeholder="${u === 'm' ? 'm' : 'powt.'}">
     <input inputmode="numeric" data-f="x" data-e="${ei}" data-s="${si}" value="${s.x ?? ''}" placeholder="RIR">
     <button data-act="tog" data-e="${ei}" data-s="${si}">✓</button></div>`).join('');
-  return `<section class="card"><div class="row sp"><h3 data-act="openEx" data-id="${e.exId}">${esc(ex?.name || '?')}</h3><small>${it.sets}×${it.repMin}${it.repMax !== it.repMin ? '–' + it.repMax : ''}${it.rir ? ` · RIR ${it.rir}` : ''}</small></div>
+  return `<section class="card"><div class="row sp"><h3 data-act="openEx" data-id="${e.exId}">${esc(ex?.name || '?')}</h3><small>${itemMeta(it)}</small></div>
     <div class="hint ${hc}">${hint}</div><div class="hint">${prev}</div>
     ${live && rampFor(l, ei) ? `<div class="wu ${l.wu?.['r' + ei] ? 'on' : ''}" data-act="wuTog" data-k="r${ei}"><i></i><span><b>Serie wstępne</b><br><small>${esc(rampFor(l, ei))}</small></span></div>` : ''}
     <div class="sets"><div class="set hd"><span>#</span><span>${ex?.bw ? 'kg (0 = masa ciała)' : 'kg'}</span><span>${u}</span><span>RIR</span><span></span></div>${rows}</div>
@@ -383,12 +431,15 @@ function viewStrength(l, w) {
   if (mode === 'pre') {
     const rows = l.entries.map((e, ei) => {
       const it = w.items.find(i => i.exId === e.exId), s = e.sets[0], ex = exById(e.exId), last = lastSession(e.exId, l.date), u = unitOf(e.exId);
-      return `<div class="pre"><div class="row sp"><b>${esc(ex?.name || '?')}${it?.pair ? ' <span class="chip up">⇄ superseria</span>' : ''}</b><small>${it ? `${it.sets}×${it.repMin}${it.repMax !== it.repMin ? '–' + it.repMax : ''}${it.rir ? ` · RIR ${it.rir}` : ''}` : ''}</small></div>
-        ${last ? `<small class="muted">Ostatnio (${shortDate(last.date)}): ${last.sets.map(x => `${kg(x.w)}×${x.r}`).join(', ')}</small>` : ''}
-        <div class="ed3p"><label>serie<input inputmode="numeric" data-f="ps" data-e="${ei}" value="${e.sets.length}"></label>
+      const pre = it?.ranges
+        ? `<small class="muted">Serie mają różne zakresy – kg i powtórzenia wpisujesz po Starcie, osobno dla każdej serii.</small>`
+        : `<div class="ed3p"><label>serie<input inputmode="numeric" data-f="ps" data-e="${ei}" value="${e.sets.length}"></label>
         <label>${ex?.bw ? 'kg (puste = masa ciała)' : 'kg'}<input inputmode="decimal" data-f="pw" data-e="${ei}" value="${s.w ? kg(s.w) : ''}"></label>
         <label>${u}<input inputmode="numeric" data-f="pr" data-e="${ei}" value="${s.r || ''}"></label></div>
-        ${it ? `<div class="ed3p rng"><label>zakres w planie – od<input inputmode="numeric" data-f="pmin" data-e="${ei}" value="${it.repMin}"></label><label>do<input inputmode="numeric" data-f="pmax" data-e="${ei}" value="${it.repMax}"></label><label>RIR<input data-f="prir" data-e="${ei}" value="${esc(it.rir || '')}" placeholder="2–3"></label></div>` : ''}</div>`;
+        ${it ? `<div class="ed3p rng"><label>zakres w planie – od<input inputmode="numeric" data-f="pmin" data-e="${ei}" value="${it.repMin}"></label><label>do<input inputmode="numeric" data-f="pmax" data-e="${ei}" value="${it.repMax}"></label><label>RIR<input data-f="prir" data-e="${ei}" value="${esc(it.rir || '')}" placeholder="2–3"></label></div>` : ''}`;
+      return `<div class="pre"><div class="row sp"><b>${esc(ex?.name || '?')}${it?.pair ? ' <span class="chip up">⇄ superseria</span>' : ''}</b><small>${it ? itemMeta(it) : ''}</small></div>
+        ${last ? `<small class="muted">Ostatnio (${shortDate(last.date)}): ${last.sets.map(x => `${kg(x.w)}×${x.r}`).join(', ')}</small>` : ''}
+        ${pre}</div>`;
     }).join('');
     return `<div class="card" style="padding:4px 14px">${w.note ? `<p class="muted">${esc(w.note)}</p>` : ''}${rows}</div>
       <p class="muted" style="margin:0 0 8px">Serie, kg i powtórzenia to podpowiedź z progresji – zmieniasz je tylko na dziś. Zakres i RIR zmieniasz na stałe dla tego treningu. Kolejne treningi liczą się z tego, co faktycznie zrobisz.</p>
@@ -410,7 +461,7 @@ function viewStrength(l, w) {
   if (step === 0) {
     main = `<section class="card"><h3>🔥 Rozgrzewka – ${esc(w.name)}</h3>
       ${warmup(w).map((t, i) => `<div class="wu ${l.wu?.['g' + i] ? 'on' : ''}" data-act="wuTog" data-k="g${i}"><i></i><span>${esc(t)}</span></div>`).join('')}
-      <p class="muted" style="margin:10px 0 0">Serie wstępne do ciężaru roboczego zobaczysz przy każdym z pierwszych ćwiczeń.</p></section>`;
+      <p class="muted" style="margin:10px 0 0">Serie wstępne (% ciężaru serii głównej) zobaczysz przy każdym ćwiczeniu, które ich wymaga.</p></section>`;
   } else if (step <= ng) {
     const g = G[step - 1];
     main = (g.idx.length > 1 ? banner('', '⇄ Superseria: ćwicz naprzemiennie (A, B, A, B…), po każdej serii przerwa wg timera. Nadmiarowe serie jednego ćwiczenia dokończ osobno.') : '') + g.idx.map(k => exCard(l, w, k, true)).join('') + (step === ng ? addExSel(l) : '');
@@ -525,7 +576,7 @@ function viewEx() {
   <div class="stats"><div><b>${prSet ? kg(prSet.w) : '–'}</b><small>rekord kg${prSet ? ` ×${prSet.r}` : ''}</small></div><div><b>${s.length ? kg(Math.round(Math.max(...s.map(x => e1rm(x.sets))) * 10) / 10) : '–'}</b><small>szac. 1RM</small></div><div><b>${s.length}</b><small>treningi</small></div></div>
   ${stagnant(ex.id, '9999') ? banner('warn', '3 ostatnie sesje bez progresu. Zmień zakres powtórzeń lub wariant, albo zrób deload.') : ''}
   <div class="card">${seg([['top', 'Ciężar'], ['e1rm', '1RM'], ['vol', 'Objętość'], ['reps', 'Powt.']], metric)}${chart(pts, v => kg(Math.round(v)))}</div>
-  <div class="card"><small class="muted">W treningach</small><br>${state.workouts.filter(w => w.items.some(i => i.exId === ex.id)).map(w => { const i = w.items.find(x => x.exId === ex.id); return `<b>${esc(w.name)}</b> ${i.sets}×${i.repMin}${i.repMax !== i.repMin ? '–' + i.repMax : ''}${i.rir ? ` · RIR ${i.rir}` : ''}`; }).join('<br>') || '<span class="muted">Nie ma w żadnym treningu – dodaj przez Edytuj.</span>'}</div>
+  <div class="card"><small class="muted">W treningach</small><br>${state.workouts.filter(w => w.items.some(i => i.exId === ex.id)).map(w => { const i = w.items.find(x => x.exId === ex.id); return `<b>${esc(w.name)}</b> ${itemMeta(i)}`; }).join('<br>') || '<span class="muted">Nie ma w żadnym treningu – dodaj przez Edytuj.</span>'}</div>
   <h2>Historia</h2><div class="card" style="padding:4px 14px">${hist || '<p class="muted">Brak wpisów – zrób pierwszy trening.</p>'}</div>
   <div class="btns"><button data-act="exEdit">✏️ Edytuj</button><button class="dng" data-act="exDel">🗑 Usuń</button></div>`;
 }
@@ -549,7 +600,8 @@ function viewExForm() {
     const it = w.items.find(i => i.exId === ex.id);
     return `<div class="card"><label class="chk"><input type="checkbox" id="fw_${w.id}" ${it ? 'checked' : ''}> <b>${esc(w.name)}</b></label>
       <div class="ed5 hd"><span>serie</span><span>od</span><span>do</span><span>RIR</span><span>przerwa s</span></div>
-      <div class="ed5"><input inputmode="numeric" id="fs_${w.id}" value="${it ? it.sets : 3}"><input inputmode="numeric" id="fmin_${w.id}" value="${it ? it.repMin : 8}"><input inputmode="numeric" id="fmax_${w.id}" value="${it ? it.repMax : 12}"><input id="frir_${w.id}" value="${esc(it?.rir || '')}" placeholder="1–2"><input inputmode="numeric" id="frest_${w.id}" value="${it?.rest || ''}" placeholder="90"></div></div>`;
+      <div class="ed5"><input inputmode="numeric" id="fs_${w.id}" value="${it ? it.sets : 3}"><input inputmode="numeric" id="fmin_${w.id}" value="${it ? it.repMin : 8}"><input inputmode="numeric" id="fmax_${w.id}" value="${it ? it.repMax : 12}"><input id="frir_${w.id}" value="${esc(it?.rir || '')}" placeholder="1–2"><input inputmode="numeric" id="frest_${w.id}" value="${it?.rest || ''}" placeholder="90"></div>
+      <div class="ed3p" style="grid-template-columns:2fr 1fr"><label>zakresy per seria (np. 2×6–8 + 1×10–12)<input id="frg_${w.id}" value="${it?.ranges ? esc(fmtRanges(it)) : ''}" placeholder="puste = serie × od–do"></label><label>serie wstępne (0–3)<input inputmode="numeric" id="fwu_${w.id}" value="${it?.wu ?? ''}"></label></div></div>`;
   }).join('')}
   <div class="btns"><button class="pri" data-act="exSave">Zapisz</button><button data-act="back">Anuluj</button></div>`;
 }
@@ -622,9 +674,9 @@ function viewEditWorkout() {
   const w = wById(ui.wid);
   if (!w) return hdr('Brak treningu', true);
   const items = w.items.map((it, i) => `<div class="ed"><div class="grow"><b>${esc(exById(it.exId)?.name || '?')}</b></div>
-    <input inputmode="numeric" data-f="wi" data-k="sets" data-i="${i}" value="${it.sets}">
+    ${it.ranges ? `<span class="muted" style="grid-column:2 / 5;font-size:12px;text-align:center">${esc(fmtRanges(it))}</span>` : `<input inputmode="numeric" data-f="wi" data-k="sets" data-i="${i}" value="${it.sets}">
     <input inputmode="numeric" data-f="wi" data-k="repMin" data-i="${i}" value="${it.repMin}">
-    <input inputmode="numeric" data-f="wi" data-k="repMax" data-i="${i}" value="${it.repMax}"></div>
+    <input inputmode="numeric" data-f="wi" data-k="repMax" data-i="${i}" value="${it.repMax}">`}</div>
     <div class="btns" style="margin:-2px 0 10px"><button data-act="wUp" data-i="${i}">↑</button><button data-act="wDown" data-i="${i}">↓</button><button class="dng" data-act="wDel" data-i="${i}">Usuń</button></div>`).join('');
   return `${hdr('Edycja treningu', true)}
   <div class="card"><div class="f"><label>Nazwa</label><input data-f="wname" value="${esc(w.name)}"></div>
@@ -785,8 +837,13 @@ const A = {
       if (!cb) continue;
       if (!cb.checked) { if (idx >= 0) w.items.splice(idx, 1); continue; }
       const sets = Math.max(1, Math.round(num($('#fs_' + w.id).value)) || 3), repMin = Math.max(1, Math.round(num($('#fmin_' + w.id).value)) || 8);
-      const it = { exId: ex.id, sets, repMin, repMax: Math.max(repMin, Math.round(num($('#fmax_' + w.id).value)) || repMin), rir: $('#frir_' + w.id).value.trim(), rest: Math.round(num($('#frest_' + w.id).value)) || undefined };
-      if (idx >= 0) w.items[idx] = it; else w.items.push(it);
+      const rg = parseRanges($('#frg_' + w.id).value), wuRaw = $('#fwu_' + w.id).value.trim(), old = idx >= 0 ? w.items[idx] : null, rest = Math.round(num($('#frest_' + w.id).value)) || undefined;
+      const fields = {
+        exId: ex.id, sets: rg ? rg.length : sets, repMin: rg ? rg[0][0] : repMin, repMax: rg ? rg[0][1] : Math.max(repMin, Math.round(num($('#fmax_' + w.id).value)) || repMin),
+        rir: $('#frir_' + w.id).value.trim(), rest, restTxt: old && old.rest === rest ? old.restTxt : undefined, ranges: rg || undefined,
+        wu: wuRaw === '' ? undefined : Math.min(3, Math.max(0, Math.round(num(wuRaw)))),
+      };
+      if (old) w.items[idx] = { ...old, ...fields }; else w.items.push(fields);
     }
     for (const k in drafts) delete drafts[k];
     save(); history.back();
